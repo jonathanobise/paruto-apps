@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { db, withUser } from "@/server/db/client";
 import { userPreferences, users } from "@/server/db/schema";
 import { hashPassword } from "./crypto";
@@ -13,8 +13,9 @@ import { isPrivateMode, privateOwnerEmail } from "@/lib/private-mode";
  * Sign-in through Paruto ID (id.paruto.com), the shared passwordless sign-in for every Paruto app
  * (paruto-standards/PARUTO-ID.md): a passkey or a 6-digit email code there, no password here. The
  * browser goes to Paruto ID with a PKCE challenge and comes back with a one-time code; this server
- * exchanges it, with VioWealth's secret, for a verified email, then finds the person (or, where this
- * deployment allows, creates them) and opens an ordinary VioWealth session.
+ * exchanges it, with VioWealth's secret, for a verified identity, then finds the person (or, where this
+ * deployment allows, creates them) and opens an ordinary VioWealth session. An account belongs to Paruto
+ * ID's permanent `sub`, never to an email, which can change hands.
  *   PARUTO_ID_URL    https://id.paruto.com
  *   PARUTO_ID_CLIENT this copy's name in Paruto ID's allow-list (viowealth)
  *   PARUTO_ID_SECRET this copy's secret (production and development differ)
@@ -108,7 +109,8 @@ export function startParutoSignIn(origin: string, next: unknown): { location: st
 
 /**
  * Paruto ID sent the browser back. Checks the state, exchanges the code server-side, and signs the
- * person in by verified email. On a private deployment only the owner may come in.
+ * person in by their Paruto ID (the first time, by verified email, linking the two). On a private
+ * deployment only the owner may come in, including after they change their Paruto ID's email.
  */
 export async function completeParutoSignIn(
   origin: string,
@@ -146,19 +148,23 @@ export async function completeParutoSignIn(
     console.error("[paruto-id] unreachable", String(e).slice(0, 200));
     return { ok: false, outcome: "failed" };
   }
-  if (!who.email || who.email_verified !== true) return { ok: false, outcome: "failed" };
+  if (typeof who.sub !== "string" || !who.sub || !who.email || who.email_verified !== true) return { ok: false, outcome: "failed" };
+  const sub = who.sub;
   const email = who.email.trim().toLowerCase();
 
-  const owner = privateOwnerEmail();
-  if (isPrivateMode() && email !== owner) return { ok: false, outcome: "not_allowed" };
-
-  const [found] = await db()
-    .select({ id: users.id, sub: users.parutoIdSub, verified: users.emailVerifiedAt, mfa: users.mfaEnabledAt })
+  const matches = await db()
+    .select({ id: users.id, email: users.email, sub: users.parutoIdSub, verified: users.emailVerifiedAt, mfa: users.mfaEnabledAt })
     .from(users)
-    .where(and(eq(users.email, email), isNull(users.deletedAt)))
-    .limit(1);
-  let user = found ?? null;
-  if (user?.sub && who.sub && user.sub !== who.sub) return { ok: false, outcome: "linked_elsewhere" };
+    .where(and(or(eq(users.parutoIdSub, sub), eq(users.email, email)), isNull(users.deletedAt)));
+  const mine = matches.find((u) => u.sub === sub);
+  const holder = matches.find((u) => u.email.toLowerCase() === email);
+  let user = mine ?? holder ?? null;
+
+  // Private: the owner is whoever signs in with the owner's email, or the Paruto ID already linked to the
+  // owner's account (they changed their email there; PRIVATE_OWNER_EMAIL still names the account).
+  const owner = privateOwnerEmail();
+  if (isPrivateMode() && email !== owner && mine?.email.toLowerCase() !== owner) return { ok: false, outcome: "not_allowed" };
+  if (!mine && holder?.sub) return { ok: false, outcome: "linked_elsewhere" };
   if (!user) {
     // New accounts through Paruto ID: the owner of a private deployment. Elsewhere, people still create
     // accounts through sign-up until the public sign-up moves to Paruto ID too (docs/DECISIONS.md ADR-031).
@@ -166,13 +172,21 @@ export async function completeParutoSignIn(
     const passwordHash = await hashPassword(randomBytes(32).toString("base64url")); // unusable: password sign-in is closed here
     const [created] = await db()
       .insert(users)
-      .values({ email, displayName: (who.name?.trim() || email.split("@")[0]!).slice(0, 100), passwordHash, emailVerifiedAt: new Date(), parutoIdSub: who.sub ?? null })
+      .values({ email, displayName: (who.name?.trim() || email.split("@")[0]!).slice(0, 100), passwordHash, emailVerifiedAt: new Date(), parutoIdSub: sub })
       .returning({ id: users.id });
     await db().insert(userPreferences).values({ userId: created!.id });
     await withUser(created!.id, (tx) => tx.execute(sql`select app_create_organization(${created!.id}::uuid, ${"Personal"}, 'personal'::org_kind, false)`));
-    user = { id: created!.id, sub: who.sub ?? null, verified: new Date(), mfa: null };
-  } else if (!user.sub || !user.verified) {
-    await db().update(users).set({ ...(user.sub ? {} : { parutoIdSub: who.sub ?? null }), ...(user.verified ? {} : { emailVerifiedAt: new Date() }), updatedAt: new Date() }).where(eq(users.id, user.id));
+    user = { id: created!.id, email, sub, verified: new Date(), mfa: null };
+  } else {
+    // Follow a changed email, unless another account has it. A private deployment's account keeps the
+    // owner's email from its settings, which every page checks, until those settings change.
+    const follow = !holder && (!isPrivateMode() || email === owner);
+    if (follow || !user.sub || !user.verified) {
+      await db()
+        .update(users)
+        .set({ ...(follow ? { email } : {}), ...(user.sub ? {} : { parutoIdSub: sub }), ...(user.verified && !follow ? {} : { emailVerifiedAt: new Date() }), updatedAt: new Date() })
+        .where(eq(users.id, user.id));
+    }
   }
   await recordSecurityEvent(user.id, "signin.paruto_id", meta);
   // Paruto ID is the sign-in; an account that also enrolled VioWealth's own two-step code still needs it.

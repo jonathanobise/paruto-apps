@@ -11,7 +11,7 @@ Sign-in is **Paruto ID** (id.paruto.com), the shared passwordless sign-in for ev
   SameSite=Lax cookie for 15 minutes, and sends the browser to Paruto ID's `/authorize`.
 - `GET /api/auth/paruto/callback` checks the state (constant time), clears the cookie, exchanges the
   code server-side at `/token` with VioWealth's secret, refuses unless `email_verified`, then finds the
-  account by verified email (creating it only for the owner), links the Paruto ID `sub`, and opens
+  account by its linked Paruto ID `sub`, or the first time by verified email (creating it only for the owner, and linking the `sub`; an account linked to another `sub` is refused), and opens
   VioWealth's own session. A different `sub` for the same email is refused.
 - Private mode (`PRIVATE_OWNER_EMAIL`): only the owner's email gets a session, and every page and
   action re-checks it (src/server/auth/context.ts). Sign-up, password sign-in and password reset are

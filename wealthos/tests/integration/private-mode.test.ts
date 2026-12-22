@@ -113,6 +113,33 @@ describe("private owner mode", () => {
     expect(isPrivateOwner("someone.else@example.test")).toBe(false);
   });
 
+  it("keeps the owner in after they change their Paruto ID's email, and the old address's next holder out", async () => {
+    const mail = `moved.${randomUUID().slice(0, 8)}@example.test`;
+    const sub = `sub-${randomUUID()}`;
+    process.env.PRIVATE_OWNER_EMAIL = mail;
+    identity = { sub, email: mail, email_verified: true };
+    expect(await back(begin())).toMatchObject({ ok: true });
+    const row = async () => (await db().select({ id: users.id, email: users.email }).from(users).where(eq(users.parutoIdSub, sub)))[0]!;
+    const before = await row();
+
+    const newMail = `new.${mail}`;
+    identity = { sub, email: newMail, email_verified: true };
+    expect(await back(begin())).toMatchObject({ ok: true });
+    expect(await row()).toEqual(before); // still the owner's email in the settings, so every page still opens
+    identity = { sub: `sub-${randomUUID()}`, email: mail, email_verified: true };
+    expect(await back(begin())).toMatchObject({ ok: false, outcome: "linked_elsewhere" });
+
+    // The settings change to the new address: the account follows.
+    process.env.PRIVATE_OWNER_EMAIL = newMail;
+    identity = { sub, email: newMail, email_verified: true };
+    expect(await back(begin())).toMatchObject({ ok: true });
+    expect(await row()).toEqual({ id: before.id, email: newMail });
+
+    // Someone else becomes the owner: the linked Paruto ID no longer opens anything.
+    process.env.PRIVATE_OWNER_EMAIL = `other.${mail}`;
+    expect(await back(begin())).toMatchObject({ ok: false, outcome: "not_allowed" });
+  });
+
   it("closes sign-up, password sign-in and password reset", async () => {
     process.env.PRIVATE_OWNER_EMAIL = owner;
     await expect(signUp({ displayName: "X", email: `x.${randomUUID().slice(0, 6)}@example.test`, password: "correct horse battery staple", acceptTerms: true, marketingOptIn: false }, meta)).rejects.toMatchObject({ code: "FORBIDDEN" });
@@ -122,6 +149,23 @@ describe("private owner mode", () => {
 });
 
 describe("outside private mode", () => {
+  it("follows a changed email, unless another account has it, and needs Paruto ID's permanent id", async () => {
+    const [a, b] = [await makeUser("Mover"), await makeUser("Neighbour")];
+    const sub = `sub-${randomUUID()}`;
+    const emailOf = async (id: string) => (await db().select({ email: users.email }).from(users).where(eq(users.id, id)))[0]!.email;
+    identity = { sub, email: a.email, email_verified: true };
+    expect(await back(begin())).toMatchObject({ ok: true });
+    const moved = `moved.${randomUUID().slice(0, 8)}@example.test`;
+    identity = { sub, email: moved, email_verified: true };
+    expect(await back(begin())).toMatchObject({ ok: true });
+    expect(await emailOf(a.userId)).toBe(moved);
+    identity = { sub, email: b.email, email_verified: true };
+    expect(await back(begin())).toMatchObject({ ok: true });
+    expect([await emailOf(a.userId), await emailOf(b.userId)]).toEqual([moved, b.email]);
+    identity = { email: moved, email_verified: true };
+    expect(await back(begin())).toMatchObject({ ok: false, outcome: "failed" });
+  });
+
   it("signs in existing accounts by verified email and links them; new people still use sign-up", async () => {
     expect(isPrivateOwner("anyone@example.test")).toBe(true);
     const existing = await makeUser("Linked");
