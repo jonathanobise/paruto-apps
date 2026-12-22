@@ -14,7 +14,7 @@
 
 **ADR-007 Self-hosted authentication.** The directive suggests managed auth; none was available without vendor credentials, and keeping identity data in our Postgres simplifies NDPA residency. Implemented with vetted primitives only (node:crypto scrypt, AES-GCM, HMAC; RFC 6238), covered by integration tests. Revisit (e.g. Better Auth, a managed IdP) before launch if a vendor is approved; the `identity` module is the seam.
 
-**ADR-008 Versions (Nov 2026).** Next 16.4.3, React 19.3.1, Drizzle 0.45.4, Zod 4.6.7, Tailwind 4.3.3, Recharts 3.10.1, Vitest 5.0.5, Playwright 1.63 (matches the environment's browser). TypeScript 6.0.3 instead of 7.0 (native compiler) because Next's type tooling relies on the JS compiler API. All pinned exactly.
+**ADR-008 Versions (Nov 2026).** Next 16.4.6, React 19.3.1, Drizzle 0.45.4, Zod 4.6.7, Tailwind 4.3.3, Recharts 3.10.1, Vitest 5.0.5, Playwright 1.63 (matches the environment's browser). TypeScript 6.0.3 instead of 7.0 (native compiler) because Next's type tooling relies on the JS compiler API. All pinned exactly.
 
 **ADR-009 Design system.** *Superseded by ADR-027.* Originally a light, forest-green theme with Inter and Fraunces.
 
