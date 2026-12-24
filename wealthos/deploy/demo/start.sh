@@ -6,7 +6,8 @@ LOG=/tmp/start.log
 : > "$LOG"
 fail() {
   echo "Demo startup failed at: $1" >> "$LOG"
-  exec node -e "require('http').createServer((q,r)=>{r.writeHead(503,{'content-type':'text/plain'});r.end(require('fs').readFileSync('$LOG','utf8'))}).listen(process.env.PORT||8080,'0.0.0.0')"
+  # As the container's first process it must handle SIGTERM itself, or it never sleeps and is billed around the clock.
+  exec node -e "process.on('SIGTERM',()=>process.exit(0));require('http').createServer((q,r)=>{r.writeHead(503,{'content-type':'text/plain'});r.end(require('fs').readFileSync('$LOG','utf8'))}).listen(process.env.PORT||8080,'0.0.0.0')"
 }
 # The runtime starts with an empty /run, so recreate Postgres's socket and lock directory.
 mkdir -p /var/run/postgresql && chown postgres:postgres /var/run/postgresql && chmod 2775 /var/run/postgresql || fail "socket directory"
